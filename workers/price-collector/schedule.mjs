@@ -48,7 +48,7 @@ function calendarWeekday(dateText) {
   return new Date(`${dateText}T12:00:00Z`).getUTCDay();
 }
 
-function zonedDateTimeToUtc(dateText, timeText, timeZone) {
+export function zonedDateTimeToUtc(dateText, timeText, timeZone) {
   const [year, month, day] = String(dateText).split("-").map(Number);
   const [hour, minute] = String(timeText).slice(0, 5).split(":").map(Number);
   const desiredLocalTimestamp = Date.UTC(year, month - 1, day, hour, minute);

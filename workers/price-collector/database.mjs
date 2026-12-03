@@ -279,6 +279,27 @@ export async function ensureRuntimeSchema() {
     alter table if exists historico_precos alter column diferenca_valor drop default;
     alter table if exists historico_precos alter column diferenca_percentual drop not null;
     alter table if exists historico_precos alter column diferenca_percentual drop default;
+
+    alter table if exists historico_precos
+      add column if not exists execucao_id uuid references execucoes_robo(id) on delete set null;
+
+    create index if not exists idx_historico_precos_execucao
+      on historico_precos(execucao_id);
+
+    create table if not exists relatorios_enviados (
+      id uuid primary key default gen_random_uuid(),
+      data_referencia date not null,
+      tipo text not null,
+      execucao_id uuid references execucoes_robo(id) on delete set null,
+      caminho_arquivo text not null default '',
+      enviado_em timestamptz,
+      erro text,
+      created_at timestamptz not null default now(),
+      unique (data_referencia, tipo)
+    );
+
+    create index if not exists idx_relatorios_enviados_data
+      on relatorios_enviados(data_referencia desc, tipo);
   `);
 
   runtimeSchemaReady = true;
@@ -552,10 +573,11 @@ export async function registerResults(resultados, mensagem, options = {}) {
 
       await client.query(
         `insert into historico_precos
-          (mapeamento_id,preco_construjota,preco_concorrente,diferenca_valor,diferenca_percentual,status,mensagem_erro,coletado_em)
-         values ($1,$2,$3,$4,$5,$6,$7,now())`,
+          (mapeamento_id,execucao_id,preco_construjota,preco_concorrente,diferenca_valor,diferenca_percentual,status,mensagem_erro,coletado_em)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,now())`,
         [
           item.mapeamento_id,
+          execucaoId,
           item.preco_construjota ?? 0,
           precoConcorrente,
           diferencaValor,

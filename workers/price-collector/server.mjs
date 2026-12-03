@@ -9,14 +9,18 @@ import {
   isConstrujotaMercosScheduleDue,
   isScheduleDue,
   scheduleLocalParts,
+  timeToMinutes,
+  zonedDateTimeToUtc,
 } from "./schedule.mjs";
+import { readReportsConfig } from "./reports/config.mjs";
 
 loadWorkerEnv();
 
 // Both modules create/use the database pool during initialization.
-const [{ ensureRuntimeSchema }, { pool, query }] = await Promise.all([
+const [{ ensureRuntimeSchema }, { pool, query }, { generateDailyReport }] = await Promise.all([
   import("./database.mjs"),
   import("../../server/db.mjs"),
+  import("./reports/index.mjs"),
 ]);
 
 const port = Number(process.env.WORKER_TRIGGER_PORT ?? 8787);
@@ -37,7 +41,15 @@ const construjotaMercosWorkerEntry = resolve(projectRoot, "workers/construjota-m
 const scheduleTimezone = process.env.SCHEDULE_TIMEZONE ?? "America/Sao_Paulo";
 const construjotaMercosScheduleTimezone = "America/Sao_Paulo";
 const scheduleNotificationChannel = "radar_agenda_changed";
+const reportsConfig = readReportsConfig();
 let lastScheduleCheck = null;
+let reportRunning = false;
+let reportQueued = false;
+let reportCheckTimer = null;
+let reportFallbackTimer = null;
+let nextReportCheckAt = null;
+let lastReportCheck = null;
+let lastReportResult = null;
 
 function ensureSchemaOnce() {
   runtimeSchemaPromise ??= ensureRuntimeSchema().catch((error) => {
@@ -272,6 +284,165 @@ function armScheduleTimer(nextWakeAt) {
   );
 }
 
+function addLocalDays(dateText, amount) {
+  const [year, month, day] = String(dateText).split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day + amount, 12));
+  return date.toISOString().slice(0, 10);
+}
+
+async function hasPendingCollectionsToday(now = new Date()) {
+  await ensureSchemaOnce();
+
+  const current = localParts(now, scheduleTimezone);
+  const { rows } = await query(`
+    select
+      'competidor' as tipo,
+      a.horario,
+      a.dias_semana,
+      a.ultima_execucao
+    from agenda_coletas a
+    join familias f on f.id = a.familia_id
+    where a.ativo = true
+      and a.horario is not null
+      and f.ativo = true
+    union all
+    select
+      'construjota_mercos' as tipo,
+      horario,
+      dias_semana,
+      ultima_execucao
+    from agenda_construjota_mercos
+    where ativo = true
+      and horario is not null
+  `);
+
+  for (const row of rows) {
+    const weekdays = Array.isArray(row.dias_semana) ? row.dias_semana.map(Number) : [];
+    if (!weekdays.includes(current.weekday)) continue;
+
+    const scheduledTime = String(row.horario).slice(0, 5);
+    if (timeToMinutes(scheduledTime) === null) continue;
+
+    const timeZone =
+      row.tipo === "construjota_mercos" ? construjotaMercosScheduleTimezone : scheduleTimezone;
+    const lastRun = row.ultima_execucao
+      ? localParts(new Date(row.ultima_execucao), timeZone)
+      : null;
+
+    if (!lastRun || lastRun.date !== current.date || lastRun.time < scheduledTime) {
+      return {
+        pending: true,
+        schedule: {
+          tipo: row.tipo,
+          scheduledTime,
+          lastRun,
+          current,
+        },
+      };
+    }
+  }
+
+  return { pending: false };
+}
+
+function clearReportCheckTimer() {
+  if (reportCheckTimer) clearTimeout(reportCheckTimer);
+  reportCheckTimer = null;
+}
+
+function scheduleReportCheck(reason, delayMs = 2_000) {
+  if (!reportsConfig.enabled) return;
+  clearReportCheckTimer();
+  reportCheckTimer = setTimeout(
+    () => {
+      reportCheckTimer = null;
+      maybeGenerateDailyReport(reason).catch(reportSchedulerError);
+    },
+    Math.max(0, delayMs),
+  );
+}
+
+async function maybeGenerateDailyReport(reason = "agendado") {
+  if (!reportsConfig.enabled || reportRunning) {
+    if (reportRunning) reportQueued = true;
+    return;
+  }
+
+  if (running) {
+    scheduleReportCheck(`${reason}_aguardando_coleta`, 2_000);
+    return;
+  }
+
+  reportRunning = true;
+  try {
+    const pending = await hasPendingCollectionsToday();
+    lastReportCheck = {
+      checkedAt: new Date().toISOString(),
+      local: localParts(new Date()),
+      reason,
+      pending: pending.pending,
+      pendingSchedule: pending.schedule ?? null,
+      error: null,
+    };
+
+    if (pending.pending) return;
+
+    const result = await generateDailyReport({ reason });
+    lastReportResult = {
+      at: new Date().toISOString(),
+      reason,
+      sent: result.sent,
+      skipped: result.skipped === true,
+      skipReason: result.reason ?? null,
+      referenceDate: result.referenceDate ?? null,
+      pdfPath: result.pdfPath ?? null,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Falha ao gerar relatório diário.";
+    lastReportCheck = {
+      checkedAt: new Date().toISOString(),
+      local: localParts(new Date()),
+      reason,
+      pending: false,
+      pendingSchedule: null,
+      error: message.slice(0, 500),
+    };
+    console.error(`Relatório diário: ${message}`);
+  } finally {
+    reportRunning = false;
+    if (reportQueued) {
+      reportQueued = false;
+      scheduleReportCheck("fila", 0);
+    }
+  }
+}
+
+function armReportFallbackTimer(now = new Date()) {
+  if (reportFallbackTimer) clearTimeout(reportFallbackTimer);
+  reportFallbackTimer = null;
+  nextReportCheckAt = null;
+  if (!reportsConfig.enabled) return;
+
+  const configuredTime =
+    timeToMinutes(reportsConfig.dailyTime) === null ? "23:50" : reportsConfig.dailyTime;
+  const current = localParts(now, scheduleTimezone);
+  let target = zonedDateTimeToUtc(current.date, configuredTime, scheduleTimezone);
+  if (target.getTime() <= now.getTime()) {
+    target = zonedDateTimeToUtc(addLocalDays(current.date, 1), configuredTime, scheduleTimezone);
+  }
+
+  nextReportCheckAt = target.toISOString();
+  reportFallbackTimer = setTimeout(
+    () => {
+      reportFallbackTimer = null;
+      nextReportCheckAt = null;
+      scheduleReportCheck("fallback", 0);
+      armReportFallbackTimer();
+    },
+    Math.max(0, target.getTime() - now.getTime()),
+  );
+}
+
 function reportSchedulerError(error) {
   console.error(error instanceof Error ? error.message : error);
 }
@@ -376,6 +547,7 @@ async function runDueSchedule(reason = "timer") {
     running = false;
     currentRun = null;
     requestScheduleRefresh("apos_execucao");
+    scheduleReportCheck("apos_coleta", 1_500);
   }
 }
 
@@ -448,6 +620,12 @@ const server = createServer(async (req, res) => {
       checkingSchedule,
       nextScheduleCheckAt,
       lastScheduleCheck,
+      reportsEnabled: reportsConfig.enabled,
+      reportRunning,
+      reportDailyTime: reportsConfig.dailyTime,
+      nextReportCheckAt,
+      lastReportCheck,
+      lastReportResult,
       local: localParts(new Date()),
       construjotaMercosLocal: localParts(new Date(), construjotaMercosScheduleTimezone),
     });
@@ -472,6 +650,13 @@ server.listen(port, "0.0.0.0", () => {
   console.log(`Agenda de coleta ativa no fuso ${scheduleTimezone}.`);
   console.log(`Agenda ConstruJota Mercos ativa no fuso ${construjotaMercosScheduleTimezone}.`);
   console.log(`Horario local da agenda: ${JSON.stringify(localParts(new Date()))}.`);
+  console.log(
+    reportsConfig.enabled
+      ? `Relatório diário ativo; fallback às ${reportsConfig.dailyTime}.`
+      : "Relatório diário desativado (REPORTS_ENABLED=false).",
+  );
   requestScheduleRefresh("startup");
+  armReportFallbackTimer();
+  scheduleReportCheck("startup", 3_000);
   connectScheduleNotifications().catch(() => {});
 });

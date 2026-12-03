@@ -19,6 +19,7 @@ dist-ssr
 .env.worker.local
 .worker-auth/
 .worker-diagnostics/
+/reports/
 
 # Wrangler / Cloudflare
 .wrangler/

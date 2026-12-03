@@ -115,6 +115,18 @@ create table if not exists execucoes_robo (
   created_at timestamptz not null default now()
 );
 
+create table if not exists relatorios_enviados (
+  id uuid primary key default gen_random_uuid(),
+  data_referencia date not null,
+  tipo text not null,
+  execucao_id uuid references execucoes_robo(id) on delete set null,
+  caminho_arquivo text not null default '',
+  enviado_em timestamptz,
+  erro text,
+  created_at timestamptz not null default now(),
+  unique (data_referencia, tipo)
+);
+
 create table if not exists agenda_coletas (
   id uuid primary key default gen_random_uuid(),
   familia_id uuid not null unique references familias(id) on delete cascade,
@@ -267,6 +279,7 @@ create index if not exists idx_mapeamentos_sku_concorrente_id on mapeamentos_sku
 create index if not exists idx_historico_precos_mapeamento_id on historico_precos(mapeamento_id);
 create index if not exists idx_historico_precos_coletado_em on historico_precos(coletado_em desc);
 create index if not exists idx_execucoes_robo_iniciado_em on execucoes_robo(iniciado_em desc);
+create index if not exists idx_relatorios_enviados_data on relatorios_enviados(data_referencia desc, tipo);
 create index if not exists idx_agenda_coletas_ativo_horario on agenda_coletas(ativo, horario);
 create index if not exists idx_mapeamentos_construjota_mercos_ativo on mapeamentos_construjota_mercos(ativo, created_at);
 create index if not exists idx_historico_construjota_mercos_mapeamento on historico_precos_construjota_mercos(mapeamento_id, coletado_em desc);
