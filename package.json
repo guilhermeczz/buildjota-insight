@@ -22,7 +22,7 @@
     "worker:server": "node workers/price-collector/server.mjs",
     "telegram:test": "node scripts/telegram-test.mjs",
     "test:prices": "node --test --test-concurrency=1 workers/price-collector/extract-price.test.mjs workers/price-collector/database.test.mjs workers/price-collector/recovery.test.mjs workers/price-collector/availability.test.mjs workers/price-collector/cofema-session.test.mjs workers/construjota-mercos/extract.test.mjs workers/construjota-mercos/browser.test.mjs",
-    "test:reports": "node --test --test-concurrency=1 workers/price-collector/reports/telegram.test.mjs workers/price-collector/reports/report.test.mjs",
+    "test:reports": "node --test --test-concurrency=1 workers/price-collector/reports/telegram.test.mjs workers/price-collector/reports/report.test.mjs workers/price-collector/reports/cleanup.test.mjs",
     "report:prices": "node scripts/report-prices.mjs",
     "test:schedule": "node --test workers/price-collector/schedule.test.mjs workers/construjota-mercos/schedule.test.mjs",
     "test:worker": "node --test workers/price-collector/schedule.test.mjs workers/price-collector/execution-policy.test.mjs workers/construjota-mercos/schedule.test.mjs workers/construjota-mercos/config.test.mjs workers/construjota-mercos/cli.test.mjs"

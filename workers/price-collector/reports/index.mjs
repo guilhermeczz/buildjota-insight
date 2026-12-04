@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { query } from "../../../server/db.mjs";
 import { ensureRuntimeSchema } from "../database.mjs";
 import { scheduleLocalParts, zonedDateTimeToUtc } from "../schedule.mjs";
+import { cleanupOldReportFiles } from "./cleanup.mjs";
 import { readReportsConfig } from "./config.mjs";
 import {
   buildCaption,
@@ -29,6 +30,28 @@ function log(logger, level, message, details) {
   const target = logger ?? console;
   const fn = typeof target[level] === "function" ? target[level] : target.log;
   if (typeof fn === "function") fn.call(target, message, details ?? "");
+}
+
+async function cleanupOldReports(config, logger, now) {
+  try {
+    const result = await cleanupOldReportFiles({
+      dir: config.dir,
+      retentionDays: config.retentionDays,
+      now,
+    });
+    if (result.deleted > 0) {
+      log(
+        logger,
+        "info",
+        `Limpeza de relatórios: ${result.deleted} arquivo(s) antigo(s) removido(s).`,
+      );
+    }
+    if (result.errors?.length > 0) {
+      log(logger, "warn", "Alguns relatórios antigos não puderam ser removidos.", result.errors);
+    }
+  } catch (error) {
+    log(logger, "warn", "Falha ao limpar relatórios antigos.", error);
+  }
 }
 
 function addDaysToDateText(dateText, days) {
@@ -194,6 +217,10 @@ export async function generateDailyReport(options = {}) {
   }
 
   await ensureRuntimeSchema();
+
+  if (!dryRun) {
+    await cleanupOldReports(config, logger, now);
+  }
 
   if (!force) {
     const state = await getReportState({ referenceDate, tipo: "diario" });
